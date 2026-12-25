@@ -4,6 +4,8 @@
 mod context_menu;
 mod dialogs;
 mod i18n;
+#[cfg(target_os = "macos")]
+mod macos_open;
 #[cfg(windows)]
 mod updater;
 
@@ -249,18 +251,22 @@ fn parse_launch_mode() -> LaunchMode {
             return LaunchMode::AddToArchive { inputs };
         }
     }
-    // macOS Finder can start the app with flags such as `-psn_0_1234` or
-    // `-AppleLanguages`. Skip those flags and open the first path that exists.
-    for a in &args {
+    LaunchMode::Normal(first_existing_path(&args))
+}
+
+/// Returns the first argument that names an existing path, and skips flags
+/// that macOS Finder adds when it starts the app (`-psn_0_1234`, `-Apple...`).
+fn first_existing_path(args: &[std::ffi::OsString]) -> Option<PathBuf> {
+    for a in args {
         if is_launch_flag(a) {
             continue;
         }
         let p = PathBuf::from(a);
         if p.exists() {
-            return LaunchMode::Normal(Some(p));
+            return Some(p);
         }
     }
-    LaunchMode::Normal(None)
+    None
 }
 
 /// True for the arguments that macOS adds when Finder starts the app.
@@ -2230,6 +2236,10 @@ impl eframe::App for RustyRarApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.apply_theme(ctx);
         self.poll_shared();
+        #[cfg(target_os = "macos")]
+        if let Some(path) = macos_open::take_opened_paths().into_iter().last() {
+            self.open_archive(path);
+        }
         match self.mode {
             LaunchMode::QuickExtract { .. }
             | LaunchMode::QuickCreate { .. }
@@ -2274,7 +2284,11 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         APP_TITLE,
         options,
-        Box::new(move |cc| Ok(Box::new(RustyRarApp::new(cc, mode)))),
+        Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            macos_open::install();
+            Ok(Box::new(RustyRarApp::new(cc, mode)))
+        }),
     )
 }
 
@@ -2474,6 +2488,24 @@ mod dir_view_tests {
         assert!(is_launch_flag(std::ffi::OsStr::new("--to-folder")));
         assert!(!is_launch_flag(std::ffi::OsStr::new("-notes.zip")));
         assert!(!is_launch_flag(std::ffi::OsStr::new("photo one.zip")));
+    }
+
+    #[test]
+    fn first_existing_path_skips_flags_and_finds_the_file() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let args = vec![
+            std::ffi::OsString::from("-psn_0_42"),
+            std::ffi::OsString::from("-AppleLanguages"),
+            std::ffi::OsString::from("(en)"),
+            manifest.clone().into_os_string(),
+        ];
+        assert_eq!(first_existing_path(&args), Some(manifest));
+
+        let missing = vec![
+            std::ffi::OsString::from("-psn_0_42"),
+            std::ffi::OsString::from("no-such-file.zip"),
+        ];
+        assert_eq!(first_existing_path(&missing), None);
     }
 
     #[test]
