@@ -278,7 +278,12 @@ pub fn extract_rar(
         let mut sink = StreamSink {
             tracker,
             cancel,
-            writer: Some(BufWriter::with_capacity(1024 * 1024, file)),
+            // A small entry needs only a small buffer, so an archive with many files
+            // does not allocate a 1 MB buffer for every one of them.
+            writer: Some(BufWriter::with_capacity(
+                meta.unpacked_size.clamp(64 * 1024, 1024 * 1024) as usize,
+                file,
+            )),
             written: 0,
             failed: None,
         };

@@ -111,33 +111,80 @@ pub fn normalize_archive_entry_path(raw: &str) -> Result<String, RustyRarError> 
 }
 
 /// Verify that `target` does not escape `dest_root` through an existing symlink/junction.
+///
+/// The caller already rejects `..`, drive letters and absolute paths, so only a link
+/// inside `dest_root` can lead out. A link check on each path part is cheap; a full path
+/// resolution is not, so it runs only when a link is really found. This keeps a many-file
+/// extraction fast.
 pub fn verify_contained_path(
     dest_root: &Path,
     target: &Path,
     raw_entry_path: &str,
 ) -> Result<(), RustyRarError> {
     fs::create_dir_all(dest_root)?;
-    let canon_root = fs::canonicalize(dest_root)?;
 
-    // Walk up until we find the deepest existing ancestor of `target`, and verify it sits inside `canon_root`.
-    let mut probe = target.to_path_buf();
-    while !probe.exists() {
-        if !probe.pop() {
-            break;
+    #[cfg(windows)]
+    use std::os::windows::fs::MetadataExt;
+
+    // A reparse point (symlink or junction) anywhere on the path can redirect
+    // outside dest_root, so treat both like a link. This keeps the fast path for
+    // normal files while closing the junction escape on Windows.
+    fn is_reparse_point(meta: &fs::Metadata) -> bool {
+        #[cfg(windows)]
+        {
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            meta.file_type().is_symlink()
+                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        }
+        #[cfg(not(windows))]
+        {
+            meta.file_type().is_symlink()
         }
     }
 
-    if probe.exists() {
-        let canon_existing = fs::canonicalize(&probe)?;
-        if !canon_existing.starts_with(&canon_root) {
-            return Err(RustyRarError::UnsafePath {
-                entry: raw_entry_path.to_owned(),
-                reason: format!(
-                    "resolved ancestor '{}' escapes target root '{}'",
-                    canon_existing.display(),
-                    canon_root.display()
-                ),
-            });
+    let root_is_link = fs::symlink_metadata(dest_root)
+        .map(|m| is_reparse_point(&m))
+        .unwrap_or(false);
+    let mut link_on_path = root_is_link;
+
+    let mut probe = dest_root.to_path_buf();
+    if let Ok(rest) = target.strip_prefix(dest_root) {
+        for part in rest.components() {
+            probe.push(part);
+            match fs::symlink_metadata(&probe) {
+                Ok(meta) => {
+                    if is_reparse_point(&meta) {
+                        link_on_path = true;
+                        break;
+                    }
+                }
+                // Not created yet, so nothing below it can be a link.
+                Err(_) => break,
+            }
+        }
+    }
+
+    // A link is on the path: resolve both sides once and compare them.
+    if link_on_path {
+        let canon_root = fs::canonicalize(dest_root)?;
+        let mut probe = target.to_path_buf();
+        while !probe.exists() {
+            if !probe.pop() {
+                break;
+            }
+        }
+        if probe.exists() {
+            let canon_existing = fs::canonicalize(&probe)?;
+            if !canon_existing.starts_with(&canon_root) {
+                return Err(RustyRarError::UnsafePath {
+                    entry: raw_entry_path.to_owned(),
+                    reason: format!(
+                        "resolved ancestor '{}' escapes target root '{}'",
+                        canon_existing.display(),
+                        canon_root.display()
+                    ),
+                });
+            }
         }
     }
 

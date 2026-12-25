@@ -54,7 +54,7 @@ fn load_icon() -> Option<egui::IconData> {
 }
 
 #[cfg(windows)]
-fn setup_fonts(ctx: &egui::Context) {
+fn setup_fonts(ctx: &egui::Context, lang: Language) {
     use egui::{FontData, FontDefinitions, FontFamily};
     let mut fonts = FontDefinitions::default();
     if let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
@@ -77,36 +77,55 @@ fn setup_fonts(ctx: &egui::Context) {
             .or_default()
             .insert(0, "consola".into());
     }
-    // Chinese, Japanese and Korean glyphs, so a Chinese interface shows no empty boxes.
+    // Chinese, Japanese and Korean glyphs, so a CJK interface shows no empty boxes.
     // Latin text still uses the fonts above, because these fonts are added last.
-    for path in [
+    // A Japanese interface gets a Japanese font first, so the glyph shapes fit.
+    let chinese = [
         "C:\\Windows\\Fonts\\Deng.ttf",
         "C:\\Windows\\Fonts\\simhei.ttf",
         "C:\\Windows\\Fonts\\msyh.ttc",
         "C:\\Windows\\Fonts\\simsun.ttc",
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
+    ];
+    let japanese = [
+        "C:\\Windows\\Fonts\\YuGothM.ttc",
+        "C:\\Windows\\Fonts\\meiryo.ttc",
+        "C:\\Windows\\Fonts\\msgothic.ttc",
+    ];
+    let order: [&[&str]; 2] = if lang == Language::Ja {
+        [&japanese, &chinese]
+    } else {
+        [&chinese, &japanese]
+    };
+    for group in order {
+        let found = group
+            .iter()
+            .find_map(|p| std::fs::read(p).ok().map(|bytes| (p, bytes)));
+        if let Some((path, bytes)) = found {
+            let name: String = path
+                .rsplit('\\')
+                .next()
+                .unwrap_or("cjk")
+                .to_owned();
             fonts
                 .font_data
-                .insert("cjk".into(), FontData::from_owned(bytes));
+                .insert(name.clone().into(), FontData::from_owned(bytes));
             fonts
                 .families
                 .entry(FontFamily::Proportional)
                 .or_default()
-                .push("cjk".into());
+                .push(name.clone().into());
             fonts
                 .families
                 .entry(FontFamily::Monospace)
                 .or_default()
-                .push("cjk".into());
-            break;
+                .push(name.into());
         }
     }
     ctx.set_fonts(fonts);
 }
 
 #[cfg(target_os = "macos")]
-fn setup_fonts(ctx: &egui::Context) {
+fn setup_fonts(ctx: &egui::Context, _lang: Language) {
     use egui::{FontData, FontDefinitions, FontFamily};
     let candidates = [
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
@@ -151,6 +170,15 @@ enum LaunchMode {
     QuickCreate {
         output: PathBuf,
         inputs: Vec<PathBuf>,
+        /// Deletes the source files after the new archive is written.
+        delete_source: bool,
+    },
+    QuickTest {
+        archive: PathBuf,
+    },
+    /// Opens the main window with the create dialog already filled in.
+    AddToArchive {
+        inputs: Vec<PathBuf>,
     },
 }
 
@@ -180,10 +208,46 @@ fn parse_launch_mode() -> LaunchMode {
             return LaunchMode::QuickExtract { archive: p, target };
         }
     }
-    if args[0].eq_ignore_ascii_case(std::ffi::OsStr::new("create")) && args.len() >= 3 {
-        let output = PathBuf::from(&args[1]);
-        let inputs = args[2..].iter().map(PathBuf::from).collect();
-        return LaunchMode::QuickCreate { output, inputs };
+    if args[0].eq_ignore_ascii_case(std::ffi::OsStr::new("create")) {
+        let mut delete_source = false;
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for a in &args[1..] {
+            if a == "--delete" {
+                delete_source = true;
+            } else if !a.as_encoded_bytes().starts_with(b"--") {
+                paths.push(PathBuf::from(a));
+            }
+        }
+        if paths.len() >= 2 {
+            let mut paths = merge_split_paths(paths);
+            let output = paths.remove(0);
+            return LaunchMode::QuickCreate {
+                output,
+                inputs: paths,
+                delete_source,
+            };
+        }
+    }
+    if args[0].eq_ignore_ascii_case(std::ffi::OsStr::new("test")) {
+        let archive = args[1..]
+            .iter()
+            .find(|a| !a.as_encoded_bytes().starts_with(b"--"))
+            .map(PathBuf::from);
+        if let Some(p) = archive {
+            return LaunchMode::QuickTest { archive: p };
+        }
+    }
+    if args[0].eq_ignore_ascii_case(std::ffi::OsStr::new("add")) {
+        let inputs: Vec<PathBuf> = merge_split_paths(
+            args[1..]
+                .iter()
+                .filter(|a| !a.as_encoded_bytes().starts_with(b"--"))
+                .map(PathBuf::from)
+                .collect(),
+        );
+        if !inputs.is_empty() {
+            return LaunchMode::AddToArchive { inputs };
+        }
     }
     let p = PathBuf::from(&args[0]);
     if p.exists() {
@@ -191,6 +255,35 @@ fn parse_launch_mode() -> LaunchMode {
     } else {
         LaunchMode::Normal(None)
     }
+}
+
+/// Explorer sends the selected paths after `%*`. Some Windows builds send one path
+/// that contains a space as several pieces. Join consecutive pieces back into one
+/// path when that joined path is the one that exists on disk.
+fn merge_split_paths(raw: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        // Grow the candidate while it does not yet name an existing path.
+        let mut candidate = raw[i].clone();
+        let mut j = i;
+        while !candidate.exists() && j + 1 < raw.len() {
+            j += 1;
+            candidate = PathBuf::from(format!(
+                "{} {}",
+                candidate.to_string_lossy(),
+                raw[j].to_string_lossy()
+            ));
+        }
+        if j > i && candidate.exists() {
+            out.push(candidate);
+            i = j + 1;
+        } else {
+            out.push(raw[i].clone());
+            i += 1;
+        }
+    }
+    out
 }
 
 enum OpResult {
@@ -297,7 +390,7 @@ struct RustyRarApp {
 impl RustyRarApp {
     fn new(cc: &eframe::CreationContext<'_>, mode: LaunchMode) -> Self {
         #[cfg(any(windows, target_os = "macos"))]
-        setup_fonts(&cc.egui_ctx);
+        setup_fonts(&cc.egui_ctx, Self::load_language());
         let logo_tex = {
             let bytes = include_bytes!("../../../desktop/src-tauri/icons/128x128.png");
             image::load_from_memory(bytes).ok().map(|img| {
@@ -369,8 +462,29 @@ impl RustyRarApp {
             LaunchMode::QuickExtract { archive, target } => {
                 app.start_extract(archive, target, Vec::new(), true);
             }
-            LaunchMode::QuickCreate { output, inputs } => {
-                app.start_create_direct(inputs, output, ArchiveFormat::Zip, CompressionLevel::Normal, None);
+            LaunchMode::QuickCreate {
+                output,
+                inputs,
+                delete_source,
+            } => {
+                // The output extension decides the format, so "file.7z" makes a 7z archive.
+                let format = rustyrar_core::detect_by_extension(&output)
+                    .unwrap_or(ArchiveFormat::Zip);
+                app.start_create_direct(
+                    inputs,
+                    output,
+                    format,
+                    CompressionLevel::Normal,
+                    None,
+                    delete_source,
+                );
+            }
+            LaunchMode::QuickTest { archive } => {
+                app.start_test(archive);
+            }
+            LaunchMode::AddToArchive { inputs } => {
+                app.create_inputs = inputs;
+                app.show_create = true;
             }
             LaunchMode::Normal(None) => {
                 // Silent background update check on startup
@@ -651,6 +765,16 @@ impl RustyRarApp {
         Self::save_setting("language", serde_json::json!(lang.code()));
     }
 
+    /// Writes the Explorer menu again in the new language, if the menu is on.
+    fn relabel_context_menu(app: &Self) {
+        #[cfg(windows)]
+        if app.ctx_menu_enabled {
+            let rar = app.rar_exe_path.trim();
+            let rar = (!rar.is_empty()).then_some(rar);
+            let _ = context_menu::set_enabled(true, app.language, rar);
+        }
+    }
+
     fn load_theme() -> ThemeMode {
         match Self::load_settings().get("theme").and_then(|s| s.as_str()) {
             Some("light") => ThemeMode::Light,
@@ -775,7 +899,9 @@ impl RustyRarApp {
         format: ArchiveFormat,
         level: CompressionLevel,
         password: Option<String>,
+        delete_source: bool,
     ) {
+        let to_delete = delete_source.then(|| inputs.clone());
         self.cancel = CancelToken::new();
         self.quick_close_at = None;
         let cancel = self.cancel.clone();
@@ -824,6 +950,16 @@ impl RustyRarApp {
                 };
                 create_archive(&opts, &tracker, &cancel).map_err(|e| e.to_string())
             };
+            // The source goes away only after the archive is complete.
+            let res = match (res, to_delete) {
+                (Ok(sum), Some(paths)) => match Self::delete_sources(&paths) {
+                    Ok(()) => Ok(sum),
+                    Err(e) => Err(format!(
+                        "Archive created, but the source was not deleted: {e}"
+                    )),
+                },
+                (other, _) => other,
+            };
             let mut s = shared.lock().unwrap();
             s.busy = false;
             s.done = true;
@@ -851,6 +987,21 @@ impl RustyRarApp {
         });
     }
 
+    /// Removes the source files and folders of a finished "compress and delete" job.
+    fn delete_sources(inputs: &[PathBuf]) -> Result<(), String> {
+        for p in inputs {
+            let res = if p.is_dir() {
+                std::fs::remove_dir_all(p)
+            } else {
+                std::fs::remove_file(p)
+            };
+            if let Err(e) = res {
+                return Err(format!("{}: {e}", p.display()));
+            }
+        }
+        Ok(())
+    }
+
     fn start_test(&mut self, archive_path: PathBuf) {
         self.last_op = Some(PasswordRetry::Test(archive_path.clone()));
         self.cancel = CancelToken::new();
@@ -858,9 +1009,12 @@ impl RustyRarApp {
         let cancel = self.cancel.clone();
         let shared = self.shared.clone();
         let password = (!self.archive_password.is_empty()).then(|| self.archive_password.clone());
+        let lang = self.language;
         {
             let mut s = shared.lock().unwrap();
             s.busy = true;
+            s.done = false;
+            s.had_error = false;
             s.progress_pct = 0.0;
             s.files_done = 0;
             s.files_total = 0;
@@ -870,7 +1024,7 @@ impl RustyRarApp {
             s.eta_ms = None;
             s.elapsed_ms = 0;
             s.current_file.clear();
-            s.status = i18n::tr(self.language, "Testing archive integrity...").to_owned();
+            s.status = i18n::tr(lang, "Testing archive integrity...").to_owned();
         }
         thread::spawn(move || {
             let tracker = Self::make_tracker("test", shared.clone());
@@ -878,6 +1032,19 @@ impl RustyRarApp {
                 .map_err(|e| e.to_string());
             let mut s = shared.lock().unwrap();
             s.busy = false;
+            s.done = true;
+            s.had_error = res.is_err();
+            if res.is_ok() {
+                s.progress_pct = 100.0;
+            }
+            s.status = match &res {
+                Ok(sum) => i18n::trf(
+                    lang,
+                    "Integrity OK: {} files verified ({})",
+                    &[&sum.files_tested.to_string(), &fmt_bytes(sum.bytes_verified)],
+                ),
+                Err(err) => err.clone(),
+            };
             s.result = Some(OpResult::Test(res));
         });
     }
@@ -1035,7 +1202,9 @@ impl RustyRarApp {
         let lang = self.language;
         let is_quick = matches!(
             self.mode,
-            LaunchMode::QuickExtract { .. } | LaunchMode::QuickCreate { .. }
+            LaunchMode::QuickExtract { .. }
+            | LaunchMode::QuickCreate { .. }
+            | LaunchMode::QuickTest { .. }
         );
 
         // Close a quick window by itself after a success. On an error or a cancel
@@ -1060,10 +1229,10 @@ impl RustyRarApp {
             ui.vertical_centered(|ui| {
                 ui.add_space(14.0);
                 ui.heading(
-                    RichText::new(if matches!(self.mode, LaunchMode::QuickCreate { .. }) {
-                        i18n::tr(lang, "RustyRAR — Creating Archive")
-                    } else {
-                        i18n::tr(lang, "RustyRAR — Extracting")
+                    RichText::new(match &self.mode {
+                        LaunchMode::QuickCreate { .. } => i18n::tr(lang, "RustyRAR — Creating Archive"),
+                        LaunchMode::QuickTest { .. } => i18n::tr(lang, "RustyRAR — Testing"),
+                        _ => i18n::tr(lang, "RustyRAR — Extracting"),
                     })
                     .size(18.0)
                     .strong(),
@@ -1322,6 +1491,7 @@ impl RustyRarApp {
                                 {
                                     self.language = lang;
                                     Self::save_language(lang);
+                                    Self::relabel_context_menu(self);
                                     ui.close_menu();
                                 }
                             }
@@ -1873,7 +2043,14 @@ impl RustyRarApp {
                             let pw = (!self.create_password.is_empty())
                                 .then(|| self.create_password.clone());
                             let inputs = self.create_inputs.clone();
-                            self.start_create_direct(inputs, out, self.create_format, self.create_level, pw);
+                            self.start_create_direct(
+                                inputs,
+                                out,
+                                self.create_format,
+                                self.create_level,
+                                pw,
+                                false,
+                            );
                         }
                     }
                 });
@@ -1911,6 +2088,7 @@ impl RustyRarApp {
                         if chosen != self.language {
                             self.language = chosen;
                             Self::save_language(chosen);
+                            Self::relabel_context_menu(self);
                         }
                     });
                     ui.add_space(8.0);
@@ -1975,7 +2153,9 @@ impl RustyRarApp {
                             .checkbox(&mut enabled, i18n::tr(self.language, "Windows Explorer right-click menu (HKCU, no admin)"))
                             .changed()
                         {
-                            match context_menu::set_enabled(enabled, self.language) {
+                            let rar = self.rar_exe_path.trim();
+                            let rar = (!rar.is_empty()).then_some(rar);
+                            match context_menu::set_enabled(enabled, self.language, rar) {
                                 Ok(st) => self.ctx_menu_enabled = st.enabled,
                                 Err(e) => self.last_error = Some(e),
                             }
@@ -2039,10 +2219,12 @@ impl eframe::App for RustyRarApp {
         self.apply_theme(ctx);
         self.poll_shared();
         match self.mode {
-            LaunchMode::QuickExtract { .. } | LaunchMode::QuickCreate { .. } => {
+            LaunchMode::QuickExtract { .. }
+            | LaunchMode::QuickCreate { .. }
+            | LaunchMode::QuickTest { .. } => {
                 self.draw_quick_mode(ctx);
             }
-            LaunchMode::Normal(_) => {
+            LaunchMode::Normal(_) | LaunchMode::AddToArchive { .. } => {
                 self.draw_main_ui(ctx);
             }
         }
@@ -2053,7 +2235,9 @@ fn main() -> eframe::Result<()> {
     let mode = parse_launch_mode();
     let is_quick = matches!(
         mode,
-        LaunchMode::QuickExtract { .. } | LaunchMode::QuickCreate { .. }
+        LaunchMode::QuickExtract { .. }
+            | LaunchMode::QuickCreate { .. }
+            | LaunchMode::QuickTest { .. }
     );
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
