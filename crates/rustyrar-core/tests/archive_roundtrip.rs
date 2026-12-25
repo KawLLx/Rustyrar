@@ -436,3 +436,11 @@ fn sevenz_compression_level_is_applied() {
         "maximum missed the repeat: {maximum}"
     );
 }
+
+#[test]
+fn sevenz_level_maps_to_lzma2_preset() {
+    assert_eq!(CompressionLevel::Store.sevenz_level(), 0);
+    assert_eq!(CompressionLevel::Fast.sevenz_level(), 1);
+    assert_eq!(CompressionLevel::Normal.sevenz_level(), 5);
+    assert_eq!(CompressionLevel::Maximum.sevenz_level(), 9);
+}
