@@ -137,6 +137,12 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Write SHA-256 list
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

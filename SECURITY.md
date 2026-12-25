@@ -99,6 +99,26 @@ Security researchers should pay particular attention to:
 
 ---
 
+## Antivirus warnings (false positives)
+
+The RustyRAR binaries are **not code-signed yet**. Some antivirus products block them, and a few send a warning about the updater.
+
+The updater works like a normal desktop program since v0.3.13:
+
+- It downloads the installer to `%LOCALAPPDATA%\RustyRAR\updates`, not to the Temp folder.
+- It checks the file against the `SHA256SUMS.txt` of the release. A file that does not match never runs.
+- It starts the installer with its normal window. It does not hide the window and does not delete files by itself.
+
+A program that runs a silent installer, uses a hidden window, deletes files in Temp, or shows a checksum that does not match is **not** RustyRAR.
+
+If your antivirus blocks RustyRAR, do this:
+
+1. Report the file to the antivirus vendor as a false positive.
+2. Add an exclusion for the RustyRAR install folder.
+3. Check that the file matches `SHA256SUMS.txt` from the release page.
+
+---
+
 ## Policy scope
 
 This policy covers the RustyRAR repository at https://github.com/Sujalx77/Rustyrar and all crates under the `crates/` directory, the Tauri desktop application under `desktop/`, the CLI under `crates/rustyrar-cli/`, and native bindings under `crates/rustyrar-native/`.

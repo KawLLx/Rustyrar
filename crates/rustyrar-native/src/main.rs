@@ -2349,7 +2349,11 @@ impl RustyRarApp {
                                 );
                                 if let (Some(url), Some(name)) = (info.installer_url, info.installer_name) {
                                     if ui.button(i18n::tr(self.language, "Download & Install Update")).clicked() {
-                                        if let Err(e) = updater::download_and_launch_installer(&url, &name) {
+                                        if let Err(e) = updater::download_and_launch_installer(
+                                            &url,
+                                            &name,
+                                            info.checksums_url.as_deref(),
+                                        ) {
                                             self.update_error = Some(e);
                                         } else {
                                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
