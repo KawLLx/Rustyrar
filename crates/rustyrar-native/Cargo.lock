@@ -2708,7 +2708,7 @@ dependencies = [
 
 [[package]]
 name = "rustyrar-native"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "eframe",
  "image",

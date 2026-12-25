@@ -62,6 +62,13 @@ fn dir_item_key(verb: &str) -> String {
     format!(r"Software\Classes\Directory\shell\RustyRAR.{verb}")
 }
 
+/// Per-user file type of one extension, for example `RustyRAR.zip`. Windows
+/// needs it to list the app under Settings > Default apps.
+#[cfg(windows)]
+fn prog_id(ext: &str) -> String {
+    format!("RustyRAR{ext}")
+}
+
 /// Removes every key this module can write, so a language switch or a disable
 /// never leaves a half-written menu behind.
 #[cfg(windows)]
@@ -81,6 +88,24 @@ fn remove_all(hkcu: &winreg::RegKey) {
             ));
         }
         let _ = hkcu.delete_subkey_all(submenu_key(ext));
+    }
+    // File types and the Default apps entry. Only this app's value is removed
+    // from OpenWithProgids, other programs keep theirs.
+    for ext in ARCHIVE_EXTS {
+        let _ = hkcu.delete_subkey_all(format!(r"Software\Classes\{}", prog_id(ext)));
+        if let Ok(owp) = hkcu.open_subkey_with_flags(
+            format!(r"Software\Classes\{ext}\OpenWithProgids"),
+            winreg::enums::KEY_ALL_ACCESS,
+        ) {
+            let _ = owp.delete_value(prog_id(ext));
+        }
+    }
+    let _ = hkcu.delete_subkey_all(r"Software\RustyRAR\Capabilities");
+    if let Ok(reg) = hkcu.open_subkey_with_flags(
+        r"Software\RegisteredApplications",
+        winreg::enums::KEY_ALL_ACCESS,
+    ) {
+        let _ = reg.delete_value("RustyRAR");
     }
 }
 
@@ -278,6 +303,55 @@ pub fn set_enabled(
         .map_err(|e| e.to_string())?;
     for ext in ARCHIVE_EXTS {
         supported.set_value(ext, &"").map_err(|e| e.to_string())?;
+    }
+
+    // One file type per extension. Windows Settings > Default apps needs it, and
+    // it gives the file the RustyRAR icon after the user picks the app.
+    for ext in ARCHIVE_EXTS {
+        let pid = prog_id(ext);
+        let base = format!(r"Software\Classes\{pid}");
+        let (type_key, _) = hkcu.create_subkey(&base).map_err(|e| e.to_string())?;
+        type_key
+            .set_value("", &format!("{pid} archive"))
+            .map_err(|e| e.to_string())?;
+        let (type_icon, _) = hkcu
+            .create_subkey(format!(r"{base}\DefaultIcon"))
+            .map_err(|e| e.to_string())?;
+        type_icon.set_value("", &icon_val).map_err(|e| e.to_string())?;
+        let (type_cmd, _) = hkcu
+            .create_subkey(format!(r"{base}\shell\open\command"))
+            .map_err(|e| e.to_string())?;
+        type_cmd
+            .set_value("", &format!("\"{exe_str}\" \"%1\""))
+            .map_err(|e| e.to_string())?;
+        // Offer RustyRAR in "Open with" without taking the current default.
+        let (offer, _) = hkcu
+            .create_subkey(format!(r"Software\Classes\{ext}\OpenWithProgids"))
+            .map_err(|e| e.to_string())?;
+        offer.set_value(&pid, &"").map_err(|e| e.to_string())?;
+    }
+
+    // These two keys make the app appear in Settings > Default apps.
+    let (registered, _) = hkcu
+        .create_subkey(r"Software\RegisteredApplications")
+        .map_err(|e| e.to_string())?;
+    registered
+        .set_value("RustyRAR", &r"Software\RustyRAR\Capabilities")
+        .map_err(|e| e.to_string())?;
+    let (caps, _) = hkcu
+        .create_subkey(r"Software\RustyRAR\Capabilities")
+        .map_err(|e| e.to_string())?;
+    caps.set_value("ApplicationName", &"RustyRAR")
+        .map_err(|e| e.to_string())?;
+    caps.set_value("ApplicationDescription", &"RustyRAR archive manager")
+        .map_err(|e| e.to_string())?;
+    let (file_types, _) = hkcu
+        .create_subkey(r"Software\RustyRAR\Capabilities\FileAssociations")
+        .map_err(|e| e.to_string())?;
+    for ext in ARCHIVE_EXTS {
+        file_types
+            .set_value(ext, &prog_id(ext))
+            .map_err(|e| e.to_string())?;
     }
 
     // One "RustyRAR" submenu per extension is gone: the file submenu above now

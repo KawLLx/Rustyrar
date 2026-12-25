@@ -98,4 +98,38 @@ foreach ($ext in $extensions) {
 }
 $supKey.Dispose()
 
-Write-Host "Registered the RustyRAR submenu and Open With entries under HKCU using $ExecutablePath"
+# One file type per extension. Windows Settings > Default apps lists only apps
+# that have these keys, and the icon shows after the user picks RustyRAR.
+foreach ($ext in $extensions) {
+    $progId = "RustyRAR$ext"
+    $base = "Software\Classes\$progId"
+    $typeKey = $hkcu.CreateSubKey($base, $true)
+    $typeKey.SetValue("", "$progId archive")
+    $typeKey.Dispose()
+    $typeIcon = $hkcu.CreateSubKey("$base\DefaultIcon", $true)
+    $typeIcon.SetValue("", $icon)
+    $typeIcon.Dispose()
+    $typeCmd = $hkcu.CreateSubKey("$base\shell\open\command", $true)
+    $typeCmd.SetValue("", "`"$ExecutablePath`" `"%1`"")
+    $typeCmd.Dispose()
+
+    # Offer RustyRAR in "Open with" without changing the current default.
+    $offer = $hkcu.CreateSubKey("Software\Classes\$ext\OpenWithProgids", $true)
+    $offer.SetValue($progId, "")
+    $offer.Dispose()
+}
+
+$registered = $hkcu.CreateSubKey("Software\RegisteredApplications", $true)
+$registered.SetValue("RustyRAR", "Software\RustyRAR\Capabilities")
+$registered.Dispose()
+$caps = $hkcu.CreateSubKey("Software\RustyRAR\Capabilities", $true)
+$caps.SetValue("ApplicationName", "RustyRAR")
+$caps.SetValue("ApplicationDescription", "RustyRAR archive manager")
+$caps.Dispose()
+$fileTypes = $hkcu.CreateSubKey("Software\RustyRAR\Capabilities\FileAssociations", $true)
+foreach ($ext in $extensions) {
+    $fileTypes.SetValue($ext, "RustyRAR$ext")
+}
+$fileTypes.Dispose()
+
+Write-Host "Registered the RustyRAR submenu, file types and Open With entries under HKCU using $ExecutablePath"
