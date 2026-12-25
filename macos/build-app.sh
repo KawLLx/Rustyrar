@@ -12,6 +12,11 @@ APPEX_NAME="RustyRARFinderSync"
 APPEX_DIR="$OUT_APP/Contents/PlugIns/$APPEX_NAME.appex"
 
 ARCH="$(uname -m)"
+VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$NATIVE_MANIFEST" | head -n 1)"
+if [[ -z "$VERSION" ]]; then
+  echo "Could not read version from $NATIVE_MANIFEST" >&2
+  exit 1
+fi
 if [[ "$ARCH" != "arm64" && "$ARCH" != "x86_64" ]]; then
   echo "Unsupported architecture: $ARCH" >&2
   exit 1
@@ -29,7 +34,7 @@ mkdir -p "$APPEX_DIR/Contents/Resources"
 
 cp "$NATIVE_BIN" "$OUT_APP/Contents/MacOS/rustyrar-desktop"
 chmod +x "$OUT_APP/Contents/MacOS/rustyrar-desktop"
-cp "$SCRIPT_DIR/App/Info.plist" "$OUT_APP/Contents/Info.plist"
+sed "s/__VERSION__/$VERSION/g" "$SCRIPT_DIR/App/Info.plist" > "$OUT_APP/Contents/Info.plist"
 
 # App icon: reuse existing .icns if present, otherwise generate from 128x128.png
 if [[ -f "$REPO_ROOT/target/release/bundle/dmg/RustyRAR.icns" ]]; then
@@ -44,7 +49,7 @@ fi
 
 # Menu icon for Finder Sync Extension
 cp "$REPO_ROOT/desktop/src-tauri/icons/32x32.png" "$APPEX_DIR/Contents/Resources/MenuIcon.png"
-cp "$SCRIPT_DIR/FinderSync/Info.plist" "$APPEX_DIR/Contents/Info.plist"
+sed "s/__VERSION__/$VERSION/g" "$SCRIPT_DIR/FinderSync/Info.plist" > "$APPEX_DIR/Contents/Info.plist"
 
 echo "==> Compiling Finder Sync Extension ($ARCH)..."
 SDK_PATH="$(xcrun --show-sdk-path)"

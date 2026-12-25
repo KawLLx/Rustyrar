@@ -249,12 +249,24 @@ fn parse_launch_mode() -> LaunchMode {
             return LaunchMode::AddToArchive { inputs };
         }
     }
-    let p = PathBuf::from(&args[0]);
-    if p.exists() {
-        LaunchMode::Normal(Some(p))
-    } else {
-        LaunchMode::Normal(None)
+    // macOS Finder can start the app with flags such as `-psn_0_1234` or
+    // `-AppleLanguages`. Skip those flags and open the first path that exists.
+    for a in &args {
+        if is_launch_flag(a) {
+            continue;
+        }
+        let p = PathBuf::from(a);
+        if p.exists() {
+            return LaunchMode::Normal(Some(p));
+        }
     }
+    LaunchMode::Normal(None)
+}
+
+/// True for the arguments that macOS adds when Finder starts the app.
+fn is_launch_flag(arg: &std::ffi::OsStr) -> bool {
+    let s = arg.to_string_lossy();
+    s.starts_with("-psn_") || s.starts_with("-Apple") || s.starts_with("--")
 }
 
 /// Explorer sends the selected paths after `%*`. Some Windows builds send one path
@@ -2453,6 +2465,15 @@ mod dir_view_tests {
         let rows = build_dir_view(&entries, "TryLook.app/Contents", "");
         let names: Vec<&str> = rows.iter().map(|r| r.display_name.as_str()).collect();
         assert_eq!(names, vec!["MacOS", "Resources", "Info.plist"]);
+    }
+
+    #[test]
+    fn finder_launch_flags_are_skipped() {
+        assert!(is_launch_flag(std::ffi::OsStr::new("-psn_0_123456")));
+        assert!(is_launch_flag(std::ffi::OsStr::new("-AppleLanguages")));
+        assert!(is_launch_flag(std::ffi::OsStr::new("--to-folder")));
+        assert!(!is_launch_flag(std::ffi::OsStr::new("-notes.zip")));
+        assert!(!is_launch_flag(std::ffi::OsStr::new("photo one.zip")));
     }
 
     #[test]
